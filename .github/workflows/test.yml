@@ -1,0 +1,39 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      registry:
+        image: registry:2
+        ports:
+          - 5000:5000
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: node --test
+      - name: Push a local image to the disposable registry
+        run: |
+          tar -cf - .github | docker import - fixture:local
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import { push } from './src/docker.mjs';
+          const digest = push('fixture:local', 'localhost:5000', 'test', 'fixture');
+          const result = await fetch('http://localhost:5000/v2/test/manifests/candidate', {
+            headers: { accept: 'application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json' }
+          });
+          assert.equal(result.headers.get('docker-content-digest'), digest);
+          JS
