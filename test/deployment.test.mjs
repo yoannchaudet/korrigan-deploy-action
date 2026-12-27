@@ -98,6 +98,15 @@ test('a changed candidate or a failed tag write stops before cleanup', async t =
   assert.equal(registry.list.mock.callCount(), 0);
 });
 
+test('reject malformed container lists on active revisions', async t => {
+  const app = containerApp(config, 'arm');
+  const template = { containers: [{ image }], initContainers: '' };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    value: [{ name: 'r2', properties: { active: true, template } }],
+  }));
+  await assert.rejects(app.activeDigests(prefix, 'r2', image), /Incomplete active revision data/);
+});
+
 test('discover active app and init containers across pages and fail closed on mutable references', async t => {
   const app = containerApp(config, 'arm');
   let init = `${prefix}@${old}`;
