@@ -37,17 +37,25 @@ export function refreshToken(registry, tenant, accessToken) {
   }, 'refresh_token');
 }
 
-export async function openRegistry(registry, repository, refresh, canDelete) {
+export function openRegistry(registry, repository, refresh, canDelete) {
   const scope = `repository:${repository}:pull,push,metadata_read${canDelete ? ',delete' : ''}`;
-  const token = await exchange(registry, 'token', {
-    grant_type: 'refresh_token', refresh_token: refresh, scope,
-  }, 'access_token');
   const base = `https://${registry}`;
   const manifests = `/v2/${repository}/manifests`;
   const metadata = `/acr/v1/${repository}`;
-  const api = (path, options = {}) => request(new URL(path, base), {
-    ...options, headers: { ...options.headers, authorization: `Bearer ${token}` },
-  });
+  let token;
+  let renewAt = 0;
+  async function api(path, options = {}) {
+    // The rollout can outlast an ACR access token.
+    if (Date.now() >= renewAt) {
+      token = await exchange(registry, 'token', {
+        grant_type: 'refresh_token', refresh_token: refresh, scope,
+      }, 'access_token');
+      renewAt = Date.now() + 240_000;
+    }
+    return request(new URL(path, base), {
+      ...options, headers: { ...options.headers, authorization: `Bearer ${token}` },
+    });
+  }
 
   async function read(ref, optional = false) {
     const response = await api(`${manifests}/${ref}`, { headers: { accept: accept.join(', ') }, optional });

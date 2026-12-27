@@ -1,0 +1,79 @@
+name: Korrigan deploy
+description: Publish a local Docker image to Azure Container Registry and update an existing Azure Container App.
+inputs:
+  client-id:
+    description: Client ID of the federated deployment identity.
+    required: true
+  tenant-id:
+    description: Microsoft Entra tenant shared by the registry and the app.
+    required: true
+  subscription-id:
+    description: Subscription that contains the app, not necessarily the registry.
+    required: true
+  image:
+    description: Local Docker image reference on this runner.
+    required: true
+  registry:
+    description: Azure Container Registry login server, without a scheme.
+    required: true
+  repository:
+    description: Dedicated ACR repository for this deployment target.
+    required: true
+  resource-group:
+    description: Resource group that contains the app.
+    required: true
+  container-app:
+    description: Existing single-revision Container App name.
+    required: true
+  container-name:
+    description: Container to update. Required for apps with sidecars.
+    required: false
+  keep-images:
+    description: Retain at least this many images, including current and previous. Minimum 2. Omit to disable cleanup.
+    required: false
+  cleanup-dry-run:
+    description: Report cleanup candidates without deleting tags or manifests. Deployment and promotion still run.
+    default: 'false'
+    required: false
+outputs:
+  image:
+    description: Deployed registry image reference with digest.
+    value: ${{ steps.deploy.outputs.image }}
+  digest:
+    description: Published image digest.
+    value: ${{ steps.deploy.outputs.digest }}
+  previous-digest:
+    description: Rollback digest in this repository, if available.
+    value: ${{ steps.deploy.outputs.previous-digest }}
+  revision:
+    description: Ready Azure Container Apps revision.
+    value: ${{ steps.deploy.outputs.revision }}
+  deleted-images:
+    description: Number of untagged manifests deleted.
+    value: ${{ steps.deploy.outputs.deleted-images }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+        package-manager-cache: false
+    - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      with:
+        client-id: ${{ inputs.client-id }}
+        tenant-id: ${{ inputs.tenant-id }}
+        subscription-id: ${{ inputs.subscription-id }}
+    - id: deploy
+      shell: bash
+      env:
+        TENANT_ID: ${{ inputs.tenant-id }}
+        SUBSCRIPTION_ID: ${{ inputs.subscription-id }}
+        LOCAL_IMAGE: ${{ inputs.image }}
+        REGISTRY: ${{ inputs.registry }}
+        REPOSITORY: ${{ inputs.repository }}
+        RESOURCE_GROUP: ${{ inputs.resource-group }}
+        CONTAINER_APP: ${{ inputs.container-app }}
+        CONTAINER_NAME: ${{ inputs.container-name }}
+        KEEP_IMAGES: ${{ inputs.keep-images }}
+        CLEANUP_DRY_RUN: ${{ inputs.cleanup-dry-run }}
+      run: node "$GITHUB_ACTION_PATH/src/main.mjs"

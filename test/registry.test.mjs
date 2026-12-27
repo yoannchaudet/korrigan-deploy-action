@@ -31,7 +31,7 @@ test('scope tokens to the repository and promote an index without rewriting it',
     return new Response(body, { headers: { 'content-type': type, 'docker-content-digest': digest } });
   });
   const token = await refreshToken(host, 'tenant', 'entra');
-  const registry = await openRegistry(host, repo, token, false);
+  const registry = openRegistry(host, repo, token, false);
   await registry.tag('current', await registry.read(digest));
   await assert.rejects(registry.read(`sha256:${'0'.repeat(64)}`), /mismatch/);
 });
@@ -47,7 +47,7 @@ test('follow ACR pages only inside the configured repository', async t => {
     const last = url.searchParams.get('last');
     return Response.json({ imageName: repo, manifests: [last ? 'b' : 'a'] }, { headers: last ? {} : { link } });
   });
-  const registry = await openRegistry(host, repo, 'refresh', true);
+  const registry = openRegistry(host, repo, 'refresh', true);
   assert.deepEqual(await registry.list(), ['a', 'b']);
   link = '<https://example.invalid/other>; rel="next"';
   await assert.rejects(registry.list(), /pagination/);
