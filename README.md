@@ -136,3 +136,16 @@ are `digest`, `previous-digest` (empty if unavailable), `revision`, and
 
 Run `node --test` with Node.js 24 or later. Tests use synthetic Azure responses.
 CI also pushes a local image to a disposable registry and checks its digest.
+
+## Publish a release
+
+Open [Test and release](https://github.com/yoannchaudet/korrigan-deploy-action/actions/workflows/release.yml)
+and select **Run workflow**. Choose `main` and enter an unused version such
+as `v1.0.0`. Pushes and pull requests only run tests.
+
+The workflow tests the selected commit, publishes an immutable release, and
+verifies the release attestation against the tested commit. Copy the pinned
+`uses:` line from the release notes or the verified job summary.
+
+If verification fails after publication, check the existing release before
+retrying. Don't reuse a published version. Publish fixes under a new version.
