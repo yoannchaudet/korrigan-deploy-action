@@ -69,8 +69,11 @@ export function containerApp({ subscription, group, app, container }, token) {
         const page = await request(url);
         for (const { name, properties } of page.value) {
           if (properties.active === false) continue;
-          const { containers, initContainers = [] } = properties.template;
-          if (properties.active !== true || !containers.length) throw new Error('Incomplete active revision data.');
+          const containers = properties.template.containers;
+          const initContainers = properties.template.initContainers ?? [];
+          if (properties.active !== true || !Array.isArray(containers) || !containers.length || !Array.isArray(initContainers)) {
+            throw new Error('Incomplete active revision data.');
+          }
           if (name === revision && containers.some(c => c.image === image)) found = true;
           for (const c of [...containers, ...initContainers]) {
             if (c.image.startsWith(`${prefix}@`)) active.add(digestOf(c.image.slice(prefix.length + 1)));

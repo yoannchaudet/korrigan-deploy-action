@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { containerApp } from '../src/app.mjs';
 import { candidates, cleanup } from '../src/retention.mjs';
 
 const digest = n => `sha256:${String(n).padStart(64, '0')}`;
@@ -40,6 +41,21 @@ function fixture(t) {
     untagCandidate: t.mock.fn(), remove: t.mock.fn(),
   };
 }
+
+test('cleanup proceeds when Azure returns null for initContainers', async t => {
+  const registry = fixture(t);
+  const app = containerApp({ subscription: 'sub', group: 'rg', app: 'app' }, 'arm');
+  const prefix = 'example.azurecr.io/team/app';
+  const image = `${prefix}@${current.digest}`;
+  const template = { containers: [{ image }], initContainers: null };
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    value: [{ name: 'r2', properties: { active: true, template } }],
+  }));
+  const active = () => app.activeDigests(prefix, 'r2', image);
+  assert.equal(await cleanup(registry, active, current.digest, previous.digest, 4, false), 1);
+  assert.deepEqual(registry.remove.mock.calls.map(c => c.arguments), [[digest(1)]]);
+  assert.equal(registry.untagCandidate.mock.callCount(), 1);
+});
 
 test('recheck active revisions and tags before each deletion', async t => {
   const registry = fixture(t);
