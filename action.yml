@@ -1,14 +1,14 @@
 name: Korrigan deploy
-description: Publish a local Docker image to Azure Container Registry and update an existing Azure Container App.
+description: Publish a local Docker image to Azure Container Registry and update an existing Azure Container App or job.
 inputs:
   client-id:
     description: Client ID of the federated deployment identity.
     required: true
   tenant-id:
-    description: Microsoft Entra tenant shared by the registry and the app.
+    description: Microsoft Entra tenant shared by the registry and the app or job.
     required: true
   subscription-id:
-    description: Subscription that contains the app, not necessarily the registry.
+    description: Subscription that contains the app or job, not necessarily the registry.
     required: true
   image:
     description: Local Docker image reference on this runner.
@@ -20,13 +20,16 @@ inputs:
     description: Dedicated ACR repository for this deployment target.
     required: true
   resource-group:
-    description: Resource group that contains the app.
+    description: Resource group that contains the app or job.
     required: true
   container-app:
-    description: Existing single-revision Container App name.
-    required: true
+    description: Existing single-revision Container App name. Set either container-app or container-app-job.
+    required: false
+  container-app-job:
+    description: Existing Container Apps Job name. Updates the template without starting an execution.
+    required: false
   container-name:
-    description: Container to update. Required for apps with sidecars.
+    description: Container to update. Required for apps or jobs with sidecars.
     required: false
   keep-images:
     description: Retain at least this many images, including current and previous. Minimum 2. Omit to disable cleanup.
@@ -46,7 +49,7 @@ outputs:
     description: Rollback digest in this repository, if available.
     value: ${{ steps.deploy.outputs.previous-digest }}
   revision:
-    description: Ready Azure Container Apps revision.
+    description: Ready Azure Container Apps revision. Empty for jobs.
     value: ${{ steps.deploy.outputs.revision }}
   deleted-images:
     description: Number of untagged manifests deleted.
@@ -73,6 +76,7 @@ runs:
         REPOSITORY: ${{ inputs.repository }}
         RESOURCE_GROUP: ${{ inputs.resource-group }}
         CONTAINER_APP: ${{ inputs.container-app }}
+        CONTAINER_APP_JOB: ${{ inputs.container-app-job }}
         CONTAINER_NAME: ${{ inputs.container-name }}
         KEEP_IMAGES: ${{ inputs.keep-images }}
         CLEANUP_DRY_RUN: ${{ inputs.cleanup-dry-run }}
