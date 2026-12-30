@@ -1,9 +1,9 @@
 # Korrigan deploy
 
 Publish a local Docker image to Azure Container Registry (ACR) and deploy it by
-digest to an existing Azure Container App. Your workflow builds and tests the
-image. This composite action handles Azure sign-in, publication, revision
-readiness, rollback tags, and optional image cleanup.
+digest to an existing Azure Container App or Azure Container Apps Job. Your
+workflow builds and tests the image. This composite action handles Azure sign-in,
+publication, deployment confirmation, rollback tags, and optional image cleanup.
 
 ## Deploy an image
 
@@ -55,10 +55,34 @@ The example **deploys the image**. Only deletion runs in preview mode. Review
 the proposed deletions in the log before you set `cleanup-dry-run` to `false`.
 Omit both cleanup inputs to disable cleanup.
 
-Use a dedicated ACR repository for each app and environment. Only one workflow
+Use a dedicated ACR repository for each app or job and environment. Only one workflow
 at a time can write to it. Use the same concurrency group for every deployment.
 GitHub concurrency groups don't coordinate separate GitHub repositories.
 Don't run other publishers or retention jobs against this ACR repository.
+
+### Update a job template
+
+Set exactly one of `container-app` or `container-app-job`. To deploy a tested
+local image named `publisher:local`, pin the action to a commit that supports
+jobs and use the following inputs instead of the app inputs:
+
+```yaml
+with:
+  client-id: ${{ vars.AZURE_CLIENT_ID }}
+  tenant-id: ${{ vars.AZURE_TENANT_ID }}
+  subscription-id: ${{ vars.JOB_SUBSCRIPTION_ID }}
+  image: publisher:local
+  registry: ${{ vars.ACR_LOGIN_SERVER }}
+  repository: publisher
+  resource-group: rg-publisher
+  container-app-job: job-publish
+  container-name: publisher
+```
+
+The action changes only the selected container's image. It preserves the
+command, arguments, environment, resources, sidecars, init containers, volumes,
+identity, and trigger settings. It doesn't start an execution or wait for one
+to finish. Existing triggers continue to control when the job runs.
 
 ## Configure access
 
@@ -68,7 +92,7 @@ register the workflow identity in Korrigan. Grant the Azure roles separately.
 The action uses `azure/login` directly. It doesn't call the Korrigan service,
 load vault secrets, or require a client secret.
 
-Use the app's subscription ID and the registry's login server, such as
+Use the app or job's subscription ID and the registry's login server, such as
 `example.azurecr.io`. The registry can be in a different subscription in
 the same Microsoft Entra tenant. The action uses the ACR data plane without
 registry discovery or a subscription switch.
@@ -77,15 +101,17 @@ registry discovery or a subscription switch.
 | --- | --- | --- |
 | Workflow | Container App | `Microsoft.App/containerApps/read` and `Microsoft.App/containerApps/write` |
 | Workflow with cleanup, including preview | Container App | Also `Microsoft.App/containerApps/revisions/read` |
+| Workflow | Container Apps Job | `Microsoft.App/jobs/read` and `Microsoft.App/jobs/write` |
+| Workflow with cleanup, including preview | Container Apps Job | Also `Microsoft.App/jobs/executions/read` |
 | Workflow without deletion | ACR repository | `Container Registry Repository Writer` |
 | Workflow with deletion | ACR repository | `Container Registry Repository Contributor` instead of Writer |
-| App's managed identity | ACR repository | `Container Registry Repository Reader` |
+| App or job managed identity | ACR repository | `Container Registry Repository Reader` |
 
 Use [ACR repository permissions](https://learn.microsoft.com/en-us/azure/container-registry/container-registry-rbac-abac-repository-permissions)
-with a condition for the exact repository name. Configure the app to pull from
-the registry with its managed identity before deploying. Use single revision
-mode. For an app with sidecars, set `container-name` to the container to update.
-The action preserves the other containers and their settings.
+with a condition for the exact repository name. Configure the app or job to pull
+from the registry with its managed identity before deploying. Container Apps
+must use single revision mode. For an app or job with multiple containers,
+set `container-name` to the container to update. You can't select an init container.
 
 Restrict the deployment environment to trusted branches. Every step in a job
 with `id-token: write` can request a token, including build and test steps.
@@ -98,19 +124,22 @@ use a private action directly.
 ## Deployment and rollback
 
 Docker pushes the local image under the reserved `candidate` tag. The action
-checks the pushed digest against ACR and updates the app with
+checks the pushed digest against ACR and updates the selected container with
 `REGISTRY/REPOSITORY@sha256:DIGEST`. It waits up to 5 minutes for Azure to
-report the requested image on the latest ready revision.
+confirm the deployment. For an app, the latest revision must be ready and
+use the requested image. For a job, Azure must report `Succeeded` for
+provisioning and return the requested image in the job template. This confirms
+the configuration, not whether the job can run successfully.
 
-After readiness, `previous` points to the prior successful digest in this
+After confirmation, `previous` points to the prior successful digest in this
 repository, and `current` points to the new digest. Deploying the same digest
-again preserves `previous`. On the first deployment, the app might not have
+again preserves `previous`. On the first deployment, the app or job might not have
 a rollback image in this repository.
 
 A failed rollout leaves both release tags unchanged and skips cleanup.
-An interrupted tag update can leave the app ahead of the tags. Retry the
+An interrupted tag update can leave the app or job ahead of the tags. Retry the
 same image to finish promotion. To roll back, pull `previous` and pass the
-local image to the action. Don't configure the app to pull a mutable tag.
+local image to the action. Don't configure the app or job to pull a mutable tag.
 
 ## Image retention
 
@@ -120,19 +149,23 @@ local image to the action. Don't configure the app to pull a mutable tag.
 ACR can also leave untagged images. This is a retention target, not a hard cap.
 
 Cleanup removes the `candidate` tag after promotion. Without deletion, the
-next push reuses it. Cleanup never removes other tags. It excludes active
-revision digests, locked images, and manifests referenced by image indexes.
-It checks active revisions and tags again before each deletion. Older inactive
-revisions can lose their images. Add a tag to pin an image you need longer.
+next push reuses it. Cleanup never removes other tags, locked images, or
+manifests referenced by image indexes. It protects images in active app
+revisions or in the job template and running or processing executions,
+including sidecars and init containers. It rechecks these references and
+tags before each deletion. Inactive revisions and completed executions can
+lose their images. Add a tag to pin an image you need longer.
 
-If the action can't verify active revisions or cleanup fails, it stops cleanup
-and reports a warning. Deployment and tag promotion failures fail the job.
+If the action can't verify which images are in use or cleanup fails, it stops
+cleanup and reports a warning. Deployment and tag promotion failures fail the
+workflow step.
 
 ## Outputs and tests
 
 Use `steps.deploy.outputs.image` for the deployed reference. The other outputs
 are `digest`, `previous-digest` (empty if unavailable), `revision`, and
-`deleted-images`. The job summary records the deployed image and revision.
+`deleted-images`. For jobs, `revision` is empty. The workflow summary records
+the deployed image and the ready app revision or job name.
 
 Run `node --test` with Node.js 24 or later. Tests use synthetic Azure responses.
 CI also pushes a local image to a disposable registry and checks its digest.

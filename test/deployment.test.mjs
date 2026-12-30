@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import timers from 'node:timers/promises';
 import { containerApp } from '../src/app.mjs';
 import { inputs, release } from '../src/main.mjs';
 
@@ -12,15 +13,118 @@ const env = {
   CONTAINER_NAME: 'web', CLEANUP_DRY_RUN: 'false',
 };
 const config = inputs(env);
+const jobConfig = inputs({ ...env, CONTAINER_APP: '', CONTAINER_APP_JOB: 'job-publish', CONTAINER_NAME: 'publisher' });
 const prefix = `${config.registry}/${config.repository}`;
 const image = `${prefix}@${next}`;
 
 test('reject invalid targets and ambiguous retention settings before publishing', () => {
   for (const change of [
     { REGISTRY: 'example.azurecr.io.other.test' }, { REPOSITORY: '../team' }, { LOCAL_IMAGE: '--help' },
+    { CONTAINER_APP: '' }, { CONTAINER_APP_JOB: 'job-publish' }, { CONTAINER_APP: '', CONTAINER_APP_JOB: '../job' },
     { KEEP_IMAGES: '1' }, { KEEP_IMAGES: '2.5' }, { CLEANUP_DRY_RUN: 'true' }, { CLEANUP_DRY_RUN: 'yes' },
   ]) assert.throws(() => inputs({ ...env, ...change }));
   assert.equal(inputs({ ...env, KEEP_IMAGES: '2' }).keep, 2);
+});
+
+function jobState(ref, provisioningState = 'Succeeded') {
+  return {
+    location: 'westus2',
+    identity: { type: 'SystemAssigned' },
+    properties: {
+      provisioningState,
+      configuration: { triggerType: 'Schedule', scheduleTriggerConfig: { cronExpression: '0 * * * *' } },
+      template: {
+        containers: [
+          { name: 'sidecar', image: 'other.azurecr.io/sidecar:1' },
+          { name: 'publisher', image: ref, command: ['publish'], args: ['--daily'],
+            env: [{ name: 'CONFIG', secretRef: 'config' }], resources: { cpu: 0.5, memory: '1Gi' } },
+        ],
+        initContainers: [{ name: 'init', image: 'other.azurecr.io/init:1' }],
+        volumes: [{ name: 'data', storageType: 'EmptyDir' }],
+      },
+    },
+  };
+}
+
+test('patch only the job container image and wait for the saved digest before promotion', async t => {
+  const initial = jobState(`${prefix}@${old}`);
+  const deployed = jobState(image);
+  const responses = [initial, initial, jobState(image, 'InProgress'), deployed];
+  const calls = [];
+  t.mock.method(timers, 'setTimeout', async () => {});
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, `https://management.azure.com/subscriptions/${id}/resourceGroups/rg-app/providers/Microsoft.App/jobs/job-publish?api-version=2025-01-01`);
+    calls.push(options.method);
+    if (options.method === 'PATCH') {
+      assert.deepEqual(JSON.parse(options.body), { properties: { template: { containers: deployed.properties.template.containers } } });
+      return new Response(null, { status: 202 });
+    }
+    assert.equal(options.method, 'GET');
+    return Response.json(responses.shift());
+  });
+  const job = containerApp(jobConfig, 'arm');
+  const registry = {
+    read: async ref => ref === 'current' ? null : { digest: ref === 'candidate' ? next : ref },
+    tag: async (tag, { digest }) => calls.push([tag, digest]),
+  };
+  const result = await release(jobConfig, job, registry, await job.snapshot(), next);
+  assert.deepEqual(calls, ['GET', 'PATCH', 'GET', 'GET', 'GET', ['previous', old], ['current', next]]);
+  assert.deepEqual(result, { image, digest: next, 'previous-digest': old, revision: '', 'deleted-images': 0 });
+});
+
+test('retry a job without patching, starting an execution or rotating the rollback digest', async t => {
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    assert.equal(options.method, 'GET');
+    return Response.json(jobState(image));
+  });
+  const job = containerApp(jobConfig, 'arm');
+  const registry = { read: async ref => ({ digest: ref === 'previous' ? old : next }) };
+  const result = await release(jobConfig, job, registry, await job.snapshot(), next);
+  assert.equal(result['previous-digest'], old);
+});
+
+test('reject ambiguous and unknown job containers and never promote a failed update', async t => {
+  const initial = jobState('bootstrap');
+  let patched = false;
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    if (options.method === 'PATCH') {
+      patched = true;
+      return new Response(null, { status: 202 });
+    }
+    return Response.json(patched ? jobState(image, 'Failed') : initial);
+  });
+  for (const container of ['', 'missing', 'init']) {
+    await assert.rejects(containerApp({ ...jobConfig, container }, 'arm').snapshot(), /container-name/);
+  }
+  const job = containerApp(jobConfig, 'arm');
+  const registry = { read: async ref => ({ digest: ref === 'candidate' ? next : old }), tag: t.mock.fn(), list: t.mock.fn() };
+  await assert.rejects(release({ ...jobConfig, keep: 2 }, job, registry, await job.snapshot(), next), /Failed/);
+  assert.equal(registry.tag.mock.callCount(), 0);
+  assert.equal(registry.list.mock.callCount(), 0);
+});
+
+test('protect job template and in-flight execution images and stop cleanup on uncertain state', async t => {
+  const job = containerApp(jobConfig, 'arm');
+  const deployed = jobState(image);
+  const init = `sha256:${'c'.repeat(64)}`;
+  deployed.properties.template.initContainers[0].image = `${prefix}@${init}`;
+  const execution = { status: 'Running', template: { containers: [{ image: `${prefix}@${old}` }] } };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.method, 'GET');
+    if (typeof url === 'string') return Response.json(deployed);
+    assert.match(url.pathname, /\/jobs\/job-publish\/executions$/);
+    if (url.searchParams.has('page')) return Response.json({ value: [{ properties: execution }] });
+    return Response.json({ value: [{ properties: { status: 'Succeeded' } }], nextLink: '?page=2' });
+  });
+  const active = () => job.activeDigests(prefix, '', image);
+  assert.deepEqual(await active(), new Set([next, init, old]));
+  execution.status = 'Unknown';
+  await assert.rejects(active(), /execution status/);
+  execution.status = 'Processing';
+  execution.template.containers[0].image = `${prefix}:latest`;
+  await assert.rejects(active(), /mutable tag/);
+  deployed.properties.template.containers[1].image = `${prefix}@${old}`;
+  await assert.rejects(active(), /no longer confirmed/);
 });
 
 function state(ref, revision) {

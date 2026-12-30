@@ -17,6 +17,10 @@ export function inputs(env) {
   }
   const dryRun = required('CLEANUP_DRY_RUN', /^(true|false)$/) === 'true';
   if (dryRun && !keep) throw new Error('cleanup-dry-run requires keep-images.');
+  if (Boolean(env.CONTAINER_APP) === Boolean(env.CONTAINER_APP_JOB)) {
+    throw new Error('Specify exactly one of container-app or container-app-job.');
+  }
+  const name = /^[a-z][a-z0-9-]*[a-z0-9]$/;
   return {
     tenant: required('TENANT_ID', uuid),
     subscription: required('SUBSCRIPTION_ID', uuid),
@@ -24,7 +28,8 @@ export function inputs(env) {
     registry: required('REGISTRY', /^[a-z0-9]{5,50}(-[a-z0-9]+)?\.azurecr\.io$/),
     repository: required('REPOSITORY', /^[a-z0-9]+(?:(?:[._/]|__|-+)[a-z0-9]+)*$/),
     group: required('RESOURCE_GROUP', /^[\w().-]{1,90}$/),
-    app: required('CONTAINER_APP', /^[a-z][a-z0-9-]*[a-z0-9]$/),
+    app: env.CONTAINER_APP && required('CONTAINER_APP', name),
+    job: env.CONTAINER_APP_JOB && required('CONTAINER_APP_JOB', name),
     container: env.CONTAINER_NAME, keep, dryRun,
   };
 }
@@ -42,9 +47,7 @@ export async function release(config, app, registry, before, digest) {
   const current = await registry.read('current', true);
   let previous = current;
   // Recover the last ready digest on first adoption or after interrupted promotion.
-  const state = before.properties;
-  if (state.latestReadyRevisionName && state.latestReadyRevisionName === state.latestRevisionName
-    && before.image !== image && before.image.startsWith(`${prefix}@`)) {
+  if (before.ready && before.image !== image && before.image.startsWith(`${prefix}@`)) {
     const running = digestOf(before.image.slice(prefix.length + 1));
     if (running !== current?.digest) previous = await registry.read(running);
   }
@@ -73,8 +76,9 @@ async function main() {
     if (/[\r\n]/.test(value)) throw new Error(`Invalid output ${key}.`);
     appendFileSync(process.env.GITHUB_OUTPUT, `${key}=${value}\n`);
   }
+  const destination = config.job ? `job template \`${config.job}\`` : `\`${result.revision}\``;
   appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-    `Deployed \`${result.image}\` to \`${result.revision}\`. Deleted ${result['deleted-images']} images.\n`);
+    `Deployed \`${result.image}\` to ${destination}. Deleted ${result['deleted-images']} images.\n`);
 }
 
 if (import.meta.main) await main();
